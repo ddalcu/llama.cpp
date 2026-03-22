@@ -4460,6 +4460,72 @@ kernel void kernel_im2col(
 template [[host_name("kernel_im2col_f32")]] kernel im2col_t kernel_im2col<float>;
 template [[host_name("kernel_im2col_f16")]] kernel im2col_t kernel_im2col<half>;
 
+typedef void (im2col_3d_t)(
+        constant ggml_metal_kargs_im2col_3d & args,
+        device const float * x,
+        device        char * dst,
+        uint3 tgpig[[threadgroup_position_in_grid]],
+        uint3  tgpg[[threadgroups_per_grid]],
+        uint3 tpitg[[thread_position_in_threadgroup]],
+        uint3   ntg[[threads_per_threadgroup]]);
+
+// im2col_3d: [N*IC, ID, IH, IW] => [N*OD, OH, OW, IC * KD * KH * KW]
+// Threadgroup grid: [IC, OH, OW], Thread grid: [min(N, max_threads/(KH*KW)), KH, KW]
+template <typename T>
+kernel void kernel_im2col_3d(
+        constant ggml_metal_kargs_im2col_3d & args,
+        device const float * x,
+        device        char * dst,
+        uint3 tgpig[[threadgroup_position_in_grid]],
+        uint3  tgpg[[threadgroups_per_grid]],
+        uint3 tpitg[[thread_position_in_threadgroup]],
+        uint3   ntg[[threads_per_threadgroup]]) {
+
+    const int64_t iic = tgpig[0];
+    const int64_t ioh = tgpig[1];
+    const int64_t iow = tgpig[2];
+
+    int64_t in  = tpitg[0];
+    const int64_t ikh = tpitg[1];
+    const int64_t ikw = tpitg[2];
+
+    const int64_t KH_KW = args.KH * args.KW;
+    const int64_t KD_KH_KW = args.KD * KH_KW;
+    const int64_t OH_OW = args.OH * args.OW;
+
+    const int64_t iiw = iow * args.s0 + ikw * args.d0 - args.p0;
+    const int64_t iih = ioh * args.s1 + ikh * args.d1 - args.p1;
+
+    device T * pdst = (device T *) dst;
+
+    while (in < args.N) {
+        for (int64_t iod = 0; iod < args.OD; iod++) {
+            // dst layout: [N*OD, OH, OW, IC*KD*KH*KW]
+            int64_t dst_idx = (in * args.OD * OH_OW + iod * OH_OW + ioh * args.OW + iow) * args.IC_KD_KH_KW
+                            + iic * KD_KH_KW + ikh * args.KW + ikw;
+
+            for (int64_t ikd = 0; ikd < args.KD; ikd++) {
+                const int64_t iid = iod * args.s2 + ikd * args.d2 - args.p2;
+
+                if (iiw < 0 || iiw >= args.IW || iih < 0 || iih >= args.IH || iid < 0 || iid >= args.ID) {
+                    pdst[dst_idx + ikd * KH_KW] = 0;
+                } else {
+                    // src layout: [N*IC, ID, IH, IW] — strides are pre-divided element counts
+                    const int64_t src_idx = (in * args.IC + iic) * args.stride_q
+                                          + iid * args.stride_z
+                                          + iih * args.stride_y
+                                          + iiw;
+                    pdst[dst_idx + ikd * KH_KW] = x[src_idx];
+                }
+            }
+        }
+        in += ntg[0];
+    }
+}
+
+template [[host_name("kernel_im2col_3d_f32")]] kernel im2col_3d_t kernel_im2col_3d<float>;
+template [[host_name("kernel_im2col_3d_f16")]] kernel im2col_3d_t kernel_im2col_3d<half>;
+
 // TODO: obsolete -- remove
 //typedef void (im2col_ext_t)(
 //        constant ggml_metal_kargs_im2col & args,
@@ -4962,17 +5028,19 @@ kernel void kernel_pad_f32(
     const int64_t i2 = tgpig.y;
     const int64_t i1 = tgpig.x;
 
-    const int64_t i03 = i3;
-    const int64_t i02 = i2;
-    const int64_t i01 = i1;
+    // Source indices offset by before-padding
+    const int64_t i03 = i3 - args.p3_before;
+    const int64_t i02 = i2 - args.p2_before;
+    const int64_t i01 = i1 - args.p1_before;
 
-    device const float * src0_ptr = (device const float *) (src0 + i03*args.nb03 + i02*args.nb02 + i01*args.nb01);
-    device       float * dst_ptr  = (device       float *) (dst  +  i3*args.nb3  +  i2*args.nb2  +  i1*args.nb1);
+    device float * dst_ptr = (device float *) (dst + i3*args.nb3 + i2*args.nb2 + i1*args.nb1);
 
-    if (i1 < args.ne01 && i2 < args.ne02 && i3 < args.ne03) {
+    if (i01 >= 0 && i01 < args.ne01 && i02 >= 0 && i02 < args.ne02 && i03 >= 0 && i03 < args.ne03) {
+        device const char * src0_base = src0 + i03*args.nb03 + i02*args.nb02 + i01*args.nb01;
         for (int i0 = tpitg.x; i0 < args.ne0; i0 += ntg.x) {
-            if (i0 < args.ne00) {
-                dst_ptr[i0] = src0_ptr[i0];
+            const int64_t i00 = i0 - args.p0_before;
+            if (i00 >= 0 && i00 < args.ne00) {
+                dst_ptr[i0] = *(device const float *)(src0_base + i00*args.nb00);
             } else {
                 dst_ptr[i0] = 0.0f;
             }

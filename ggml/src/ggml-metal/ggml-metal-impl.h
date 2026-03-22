@@ -643,6 +643,33 @@ typedef struct {
     int32_t  KHW; // KH * KW, pre-computed on CPU to save GPU resources
 } ggml_metal_kargs_im2col;
 
+typedef struct {
+    int64_t  stride_q; // element stride for (N*IC) dim: nb13 / element_size
+    int64_t  stride_z; // element stride for ID dim: nb12 / element_size
+    int64_t  stride_y; // element stride for IH dim: nb11 / element_size
+    int32_t  IW;
+    int32_t  IH;
+    int32_t  ID;
+    int32_t  IC;
+    int32_t  s0;
+    int32_t  s1;
+    int32_t  s2;
+    int32_t  p0;
+    int32_t  p1;
+    int32_t  p2;
+    int32_t  d0;
+    int32_t  d1;
+    int32_t  d2;
+    int32_t  N;
+    int32_t  KW;
+    int32_t  KH;
+    int32_t  KD;
+    int32_t  OW;
+    int32_t  OH;
+    int32_t  OD;
+    int32_t  IC_KD_KH_KW;
+} ggml_metal_kargs_im2col_3d;
+
 typedef struct{
     int32_t  ne00;
     uint64_t nb01;
@@ -950,6 +977,10 @@ typedef struct {
     uint64_t nb1;
     uint64_t nb2;
     uint64_t nb3;
+    int32_t  p0_before;
+    int32_t  p1_before;
+    int32_t  p2_before;
+    int32_t  p3_before;
 } ggml_metal_kargs_pad;
 
 typedef struct {
